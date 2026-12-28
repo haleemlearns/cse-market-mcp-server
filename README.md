@@ -48,6 +48,20 @@ Endpoint reference for Layer 1:
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full plan,
 file map, and the live-verification checklist.
 
+### Transports
+
+| Transport | Command | Clients |
+|---|---|---|
+| **stdio** (default) | `python src/cse_mcp/server.py` | Claude Desktop, Cursor, Windsurf, Gemini CLI (local subprocess) |
+| **http** | `python src/cse_mcp/server.py --transport http` | Gemini web/mobile app (via public HTTPS URL + OAuth), Claude web, any remote MCP client |
+
+HTTP mode is Streamable HTTP at `/mcp` with OAuth (discovery,
+Dynamic Client Registration, PKCE, refresh tokens) — in the Gemini
+"Add a custom app" dialog you normally **leave Client ID/Secret blank**
+(Gemini auto-registers). Full setup (PC tunnel, Botkeep hosting,
+troubleshooting): **[docs/GEMINI_WEB_HTTP.md](docs/GEMINI_WEB_HTTP.md)**.
+Mobile Termux + Gemini CLI setup: **[docs/MOBILE_TERMUX_GUIDE.md](docs/MOBILE_TERMUX_GUIDE.md)**.
+
 ---
 
 ## Setup
@@ -78,7 +92,7 @@ export TV_MIN_GAP_SEC=1.0
 python -m pytest tests/ -q
 ```
 
-The test suite (44 tests) mocks cse.lk / TradingView HTTP, so it runs
+The test suite (47 tests) mocks cse.lk / TradingView HTTP, so it runs
 fully offline. It covers: the local indicator math (RSI/EMA/MACD/BB on
 known series), the CSE candle parser (including the compact
 `{"h","l","o","p","q","t"}` shape from the community docs), the

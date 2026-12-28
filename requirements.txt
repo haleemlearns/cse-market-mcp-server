@@ -15,3 +15,7 @@ requests>=2.32,<3
 # (Wilder RSI, MACD, EMA, Bollinger) in pure Python. If you are on
 # Python 3.12+ you may optionally `pip install pandas-ta` for offline
 # cross-checking of the local numbers, but the server does not need it.
+
+# HTTP mode only (--transport http): ASGI server for Gemini web/app + OAuth.
+# (starlette comes in transitively via mcp==1.12.4.)
+uvicorn>=0.31,<1

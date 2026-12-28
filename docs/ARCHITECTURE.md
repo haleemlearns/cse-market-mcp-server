@@ -72,7 +72,7 @@ src/cse_mcp/
     ├── tv_api.py        Hybrid Layer 2→3 orchestrator (keeps old API)
     ├── indicators.py    Layer 3 (local RSI/MACD/EMA/SMA/BB/... engine)
     └── cache.py         Tiny thread-safe TTL cache (stdlib)
-tests/                   44 offline tests (pytest/unittest, HTTP mocked)
+tests/                   47 offline tests (pytest/unittest, HTTP mocked)
 docs/ARCHITECTURE.md     This file
 ```
 
@@ -86,7 +86,7 @@ docs/ARCHITECTURE.md     This file
 | 3 | Hybrid orchestration + `source` labelling | ✅ coded + tested |
 | 4 | Layer 1 fixes (parser, 1W bug, caches, marketStatus) | ✅ coded · ⏳ live-verify |
 | 5 | MCP hardening (async, isError, validation, 12th tool) | ✅ coded + smoke-tested |
-| 6 | Tests + README | ✅ 44 passing |
+| 6 | Tests + README | ✅ 47 passing |
 | 7 | **Live verification pass** (needs unrestricted internet) | ⏳ see below |
 
 ## ⚠️ Live-verification checklist (do this on your machine first)

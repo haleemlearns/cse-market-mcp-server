@@ -402,4 +402,34 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    import argparse
+
+    _parser = argparse.ArgumentParser(description="CSE Market MCP Server")
+    _parser.add_argument(
+        "--transport",
+        choices=["stdio", "http"],
+        default="stdio",
+        help="stdio (default, Claude/Cursor/Gemini CLI local) or "
+        "http (Streamable HTTP + OAuth, for Gemini web/app via a public "
+        "HTTPS URL — see docs/GEMINI_WEB_HTTP.md)",
+    )
+    _parser.add_argument("--host", default=None, help="HTTP bind host (env CSE_MCP_HOST)")
+    _parser.add_argument("--port", type=int, default=None, help="HTTP bind port (env PORT/CSE_MCP_PORT)")
+    _args = _parser.parse_args()
+
+    if _args.transport == "http":
+        if _args.host:
+            os.environ["CSE_MCP_HOST"] = _args.host
+        if _args.port:
+            os.environ["CSE_MCP_PORT"] = str(_args.port)
+        from cse_mcp.http_server import run_http
+
+        try:
+            run_http()
+        except KeyboardInterrupt:
+            pass
+    else:
+        try:
+            asyncio.run(main())
+        except KeyboardInterrupt:
+            pass
