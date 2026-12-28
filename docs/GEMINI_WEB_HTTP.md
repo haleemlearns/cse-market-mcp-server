@@ -1,132 +1,238 @@
-# Gemini Web/App Direct Connection (HTTP Mode)
+# PC → Gemini Web Direct Connection — Complete Zero-to-Finish Guide
 
-## Why Claude worked but Gemini needs more
+**Final result:** PC browser-la gemini.google.com open panni, `@CSE Market`
+select panni *"LOLC price?"* nu ketta, Gemini namma MCP server tools-a
+use panni live CSE data answer pannum. Gemini CLI **thevai illa**.
 
-The original server speaks **stdio**: Claude Desktop / Cursor / Gemini
-*CLI* spawn it as a local subprocess (`command + args` in their config).
+**Time:** 30–45 mins first time · **Need:** Windows PC (Mac/Linux variants
+kuripukal-um irukku), internet, Gemini Pro personal account
 
-**Gemini web/mobile app cannot do that.** Google's cloud servers ask for
-an **MCP server URL** (`https://your-host/mcp`) and an OAuth sign-in flow.
-That is the dialog you see:
+> ⚠️ **Safety:** API keys / OAuth client secrets-a screenshot-la share
+> pannadheenga. Idhu educational tool — financial advice illa.
 
 ```
-Connect to an MCP server
-  MCP server URL     https://your-app-link.com/mcp
-  Client ID          OAuth client ID        <- Additional settings
-  Client secret      OAuth client secret
+Your PC (server) ──cloudflared tunnel──► https://xxx.trycloudflare.com/mcp
+                                              ▲
+Gemini cloud ───────────────────────────────┘ (HTTPS + OAuth)
 ```
-
-## What was added (HTTP + OAuth transport)
-
-`src/cse_mcp/server.py --transport http` now also runs a Streamable
-HTTP server (`src/cse_mcp/http_server.py`) with:
-
-| Endpoint | Purpose |
-|---|---|
-| `POST/GET/DELETE /mcp` | MCP tools (Bearer token required) |
-| `GET /.well-known/oauth-authorization-server` | OAuth discovery (incl. `registration_endpoint`) |
-| `GET /.well-known/oauth-protected-resource` | Resource metadata for Gemini |
-| `POST /register` | Dynamic Client Registration (Gemini auto-registers itself) |
-| `GET /authorize` | Single-user auto-approve → redirect with code |
-| `POST /token` | authorization_code + PKCE, refresh_token grants |
-| `POST /revoke` | Token revocation |
-| `GET /health` | `{"status":"ok","tools":12}` |
-
-**In the Gemini dialog: leave Client ID / Client secret EMPTY by default.**
-Gemini will dynamically register (DCR) and get its own client. Only if
-Gemini ever asks for manual credentials, use the values printed in the
-server startup log (or set `CSE_MCP_OAUTH_CLIENT_ID` /
-`CSE_MCP_OAUTH_CLIENT_SECRET` yourself before starting — see below).
-
-Verified locally (offline mocks + real local HTTP):
-DCR flow ✅ · manual pre-registered-client flow ✅ · MCP
-initialize + tools/list (12 tools) over HTTP ✅ · unauthenticated → 401 ✅
 
 ---
 
-## Option A — PC + Tunnel (try it today, PC must stay ON)
+## Phase 0 — Gemini-la Option Irukka nu Check (2 mins)
 
-Prereqs: Python 3.10+, project installed (`pip install -r requirements.txt`),
-and [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)
-(`cloudflared`) or ngrok.
+1. PC browser-la **gemini.google.com** → unga personal Google account login
+2. **Settings → Connected Apps** (illa Personal Intelligence → Connected Apps)
+3. **Custom apps → Add a custom app** option theriyudha paarunga
 
-**1. Start the tunnel first** (Terminal 1) to get your public URL:
-```bash
-cloudflared tunnel --url http://localhost:8000
-# copy the https://something.trycloudflare.com URL it prints
-```
+Therinja ✅ continue pannunga. Theriyala na: account-ku Keep Activity
+(History) ON pannunga, English select pannunga, reload pannunga.
+Innum theriyala na andha account-la feature innum varala — server side-la
+onnum panna mudiyadhu, Gemini CLI / Claude Desktop dhaan use pannalam.
 
-**2. Start the MCP server with that exact public URL:**
-```bash
-# macOS/Linux          | Windows PowerShell              | Windows cmd
-export CSE_MCP_PUBLIC_URL=https://YOUR-URL.trycloudflare.com
-python src/cse_mcp/server.py --transport http
-```
+---
+
+## Phase 1 — Python Install Pannunga
+
+1. **python.org/downloads** → **Python 3.12.x Windows installer (64-bit)** download
+2. Installer-la first screen-laye keezha irukura **"Add python.exe to PATH"** tick panni, **Install Now**
+3. Mudinja apram **new terminal** (Start menu → Windows Terminal / PowerShell) open panni:
+
 ```powershell
-$env:CSE_MCP_PUBLIC_URL="https://YOUR-URL.trycloudflare.com"
+py --version
+python --version
+```
+`Python 3.12.x` vandha ✅
+
+> Mac/Linux: `python3 --version` (3.11+) — system-la irundha skip pannunga.
+
+---
+
+## Phase 2 — Git Install Pannunga
+
+1. **git-scm.com** → Download for Windows → installer default settings-la install
+2. New terminal-la:
+```powershell
+git --version
+```
+Version vandha ✅ (already irundha skip)
+
+---
+
+## Phase 3 — Cloudflare Tunnel Install Pannunga
+
+PowerShell-la:
+```powershell
+winget install -e --id Cloudflare.cloudflared
+```
+> winget illana, Cloudflare docs-la irundhu `.msi` download panni install pannunga.
+
+Verify (new terminal):
+```powershell
+cloudflared --version
+```
+Version vandha ✅
+
+---
+
+## Phase 4 — Project Clone + Install
+
+**Windows PowerShell:**
+```powershell
+cd $HOME
+git clone -b arena/91d8758f-cse-market-mcp-server https://github.com/haleemlearns/cse-market-mcp-server.git
+cd cse-market-mcp-server
+py -m venv venv
+.\venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+```
+
+> ⚠️ `(venv)` nu prompt munnadi varanum. Activate.ps1 block aana:
+> `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` apram marupadiyum activate.
+
+**Mac/Linux:**
+```bash
+cd ~
+git clone -b arena/91d8758f-cse-market-mcp-server https://github.com/haleemlearns/cse-market-mcp-server.git
+cd cse-market-mcp-server
+python3 -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
+```
+
+**Optional verify (47 tests, 1 min):**
+```bash
+pip install pytest
+python -m pytest tests/ -q
+# Expected: 47 passed ✅
+```
+
+---
+
+## Phase 5 — STEP A: Tunnel Start Pannunga (Terminal 1)
+
+Oru terminal window open panni (idha **close pannaadheenga**):
+```powershell
+cloudflared tunnel --url http://localhost:8000
+```
+Output-la indha maadhiri oru URL varum — **copy pannunga**:
+```
+https://happy-sunny-123.trycloudflare.com
+```
+> Quick tunnel URL ovvoru start-kum maarum. Adhu normal — daily use-ku
+> Botkeep/permanent hosting dhaan solution (guide last-la).
+
+---
+
+## Phase 6 — STEP B: MCP Server Start Pannunga (Terminal 2)
+
+**Pudhu terminal** open pannunga (Terminal 1 tunnel-ku). Windows PowerShell:
+```powershell
+cd $HOME\cse-market-mcp-server
+.\venv\Scripts\Activate.ps1
+$env:CSE_MCP_PUBLIC_URL="https://PASTE-TUNNEL-URL-HERE"
+python src\cse_mcp\server.py --transport http
+```
+Mac/Linux:
+```bash
+cd ~/cse-market-mcp-server
+source venv/bin/activate
+export CSE_MCP_PUBLIC_URL="https://PASTE-TUNNEL-URL-HERE"
 python src/cse_mcp/server.py --transport http
 ```
 
-> ⚠️ `CSE_MCP_PUBLIC_URL` **must exactly match** the public origin,
-> or OAuth discovery/redirects will fail. Restarting the server
-> invalidates tokens (in-memory) → re-link in Gemini.
+**Startup log-la Client ID/Secret print aagum** — adha yaarukittayum
+share pannadheenga (Gemini dialog-la manual-a ketta mattum adha use pannalam).
 
-**3. Sanity-check:** open `https://YOUR-URL.trycloudflare.com/health`
-in a browser → `{"status":"ok",...}`.
-
-**4. Connect in Gemini (on a computer):**
-gemini.google.com → **Settings → Connected Apps** (or Personal
-Intelligence → Connected Apps) → **Custom apps → Add a custom app** →
-paste `https://YOUR-URL.trycloudflare.com/mcp` → **Next** →
-leave Client ID/Secret **blank** → follow the sign-in/consent screens.
-
-**5. Use it:** in a normal Gemini chat (not Temporary Chat), type `@`,
-select your CSE custom app, then e.g.:
-```
-@CSE Market — is the market open? Show LOLC.N0000 price and RSI, and tell me the data source.
-```
-
-### Eligibility (Google-side, not code)
-Custom Apps currently require: **18+, US, personal Google account,
-English, Keep Activity/History ON** (official help page). Visibility
-varies by account — if you don't see *Connected Apps → Custom apps*,
-check Personal Intelligence, or the feature isn't rolled out to your
-account yet. Nothing on the server side can enable it.
-
-## Option B — Botkeep / 24×7 Hosting (later, PC can stay OFF)
-
-Your Botkeep "Christmas Free" slot (1 vCore / 1.5 GB RAM / 1 GB storage)
-is plenty for this lightweight Python server (~100–250 MB RAM).
-On the panel:
-
-- **Startup command:** `python src/cse_mcp/server.py --transport http`
-- **Env vars:** `CSE_MCP_PUBLIC_URL=https://<your panel domain/allocation URL>`,
-  `CSE_MCP_OAUTH_CLIENT_ID=...` + `CSE_MCP_OAUTH_CLIENT_SECRET=...`
-  (set stable values you choose — then paste the same into Gemini's
-  fields *only if* Gemini asks), `TV_MIN_GAP_SEC=1.0`
-- The panel injects `PORT`; our code binds `0.0.0.0:$PORT` automatically.
-- Keep ONE slot (resources are shared across slots, not multiplied).
-- Free promo ends 25 Mar 2027 — after that, Free quotas apply and
-  over-quota servers stop (files are kept per the billing page).
-
-## Option C — No-auth local testing ONLY
-
-```bash
-CSE_MCP_AUTH=none python src/cse_mcp/server.py --transport http --port 8000
-```
-No OAuth — anyone who can reach the URL can call read-only tools.
-Useful for `curl`/MCP-Inspector on localhost. **Never expose publicly.**
-
-## Troubleshooting (Gemini says "can't connect")
-
-| Symptom | Fix |
-|---|---|
-| Connection failed immediately | Tunnel/panel server stopped, or URL wrong. Check `/health` first. |
-| OAuth / redirect error | `CSE_MCP_PUBLIC_URL` ≠ actual public origin (scheme/host/port). Restart server with correct value. |
-| Worked, suddenly asks re-link | Server restarted → in-memory tokens gone. Re-link in Gemini. Set stable OAuth client env vars on host to reduce friction. |
-| No "Custom apps" option in Gemini | Account/region/age/language/History eligibility (see above) — server-side cannot fix. |
-| Tools list empty | Chat must not be Temporary Chat; type `@` and select the app explicitly. |
-| Market tools error `Cannot connect to cse.lk` | Hosting network cannot reach cse.lk — check from the host (`curl https://www.cse.lk`); indicator tools will fall back to local calculation where possible. |
+> 🔑 `CSE_MCP_PUBLIC_URL` **exact-a tunnel URL**-a irukanum (trailing slash venaam).
 
 ---
-*Educational tool only — not financial advice.*
+
+## Phase 7 — Health Check (1 min)
+
+Browser-la open pannunga:
+```
+https://PASTE-TUNNEL-URL-HERE/health
+```
+**Expected:** `{"status":"ok","service":"cse-market-mcp","transport":"streamable-http","tools":12}` ✅
+
+Varalana: Terminal 1 (tunnel) + Terminal 2 (server) **rendume running-a** nu paarunga.
+
+---
+
+## Phase 8 — Gemini-la Connect Pannunga 🎉
+
+1. **gemini.google.com** (PC) → Settings → **Connected Apps** → **Custom apps → Add a custom app**
+2. Dialog-la:
+   - **MCP server URL:** `https://PASTE-TUNNEL-URL-HERE/mcp`
+   - **Client ID / Client secret:** **BLANK** (Gemini auto-register pannum — idhu dhaan primary flow)
+3. **Next** → consent/sign-in screens-la approve pannunga
+4. Connected aana, pudhu chat open pannunga (**Temporary Chat illa!**)
+
+---
+
+## Phase 9 — First Test Chat 💬
+
+Chat box-la `@` type panni **CSE app-a select** pannunga, apram:
+
+```
+Is the CSE market open right now?
+```
+```
+What is the current price of LOLC.N0000?
+```
+```
+Show technical indicators for LOLC.N0000 on daily. Tell me whether the source is tradingview_scanner or local_calculation.
+```
+
+**Expected:** Gemini tool call confirmation ketkum → Allow → live data + explanation varum.
+`source: local_calculation` + `fallback_reason` vandha TradingView block
+aachu, Layer 3 backup work aayiduchu — **normal**, error illa.
+
+---
+
+## Phase 10 — Daily Start / Stop Routine
+
+**Start (daily):**
+1. Terminal 1: `cloudflared tunnel --url http://localhost:8000` → pudhu URL copy
+2. Terminal 2: venv activate → `$env:CSE_MCP_PUBLIC_URL="<pudhu URL>"` → server start
+3. Gemini-la pazhaya app-a disconnect panni, **pudhu URL-oda re-add** (quick tunnel URL maarum)
+4. `/health` check → chat test
+
+**Stop:** Server terminal-la `Ctrl+C`, tunnel terminal-la `Ctrl+C`.
+
+> ♻️ Server restart aanalum tokens (in-memory) invalidate aagum → Gemini re-link venum. Permanent URL + 24×7 venum na **Botkeep deploy** (next section).
+
+---
+
+## 🔧 Troubleshooting
+
+| Error | Fix |
+|---|---|
+| `py`/`python` not recognized | Python install-la "Add to PATH" tick pannalanga. Reinstall tick-oda, illa new terminal open pannunga. |
+| `Activate.ps1 cannot be loaded` | `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` apram activate. |
+| `cloudflared` not recognized | New terminal open pannunga (PATH refresh). Illana MSI install pannunga. |
+| `/health` 502 / blank | Tunnel running-a? Server running-a? Rendume venum (2 terminals). |
+| Gemini "connection failed" | URL mistake-a check: `https://.../mcp` (not just host). Server log paarunga. |
+| OAuth redirect error | `CSE_MCP_PUBLIC_URL` exact tunnel origin-a irukanum (no trailing slash). Restart server. |
+| Tools kaattala / answer generic | Temporary Chat-la irukeenga. Normal chat + `@` select panni kelunga. |
+| `Cannot connect to cse.lk` | PC internet check. Server logs-la error varum; indicators Layer 3 fallback try pannum. |
+| Tool call approval-loop | Gemini first-use confirmation dhaan — Allow kudunga. |
+
+---
+
+## 🚀 Next Level: Botkeep 24×7 (Tunnel Illama)
+
+PC off aanalum run aagum. Botkeep slot-la:
+
+- **Startup:** `python src/cse_mcp/server.py --transport http`
+- **Env:** `CSE_MCP_PUBLIC_URL=https://<panel domain>`, stable
+  `CSE_MCP_OAUTH_CLIENT_ID` + `CSE_MCP_OAUTH_CLIENT_SECRET`, `TV_MIN_GAP_SEC=1.0`
+- Panel `PORT` inject pannum — code adha auto use pannum (0.0.0.0 bind)
+- **1 slot mattum** use pannunga (resources shared across slots)
+- Free promo: 25 Mar 2027 varaikkum; apram Free quotas apply aagum
+
+Apram Gemini dialog-la permanent `https://<domain>/mcp` URL — re-link daily problem illa!
+
+---
+*Educational tool only — financial advice illa. Paper trading-la practice pannunga.*
