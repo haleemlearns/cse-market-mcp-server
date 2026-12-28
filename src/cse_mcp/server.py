@@ -1,6 +1,31 @@
+"""CSE Market MCP Server — 3-layer data architecture.
+
+Layer 1 (Price):     CSE API direct (cse.lk) — live price, market
+                     summary, sectors, chart OHLCV, detailed trades.
+Layer 2 (Signal):    TradingView Scanner DIRECT
+                     (scanner.tradingview.com/srilanka/scan, one POST —
+                     no tradingview_ta library anymore).
+Layer 3 (Fallback):  Self-calculation engine (RSI/MACD/EMA/SMA/BB from
+                     CSE candles) used automatically when Layer 2 is
+                     unavailable, or on demand with source="local".
+
+Every indicator response carries a "source" field so the AI/user can
+see whether numbers came from TradingView or local calculation.
+
+The server is async (MCP stdio) but the data layers do blocking HTTP —
+all sync calls are therefore run via asyncio.to_thread() so one slow
+request (e.g. scanner backoff) cannot freeze the whole MCP server.
+Errors are signalled by raising ToolError: the mcp 1.12 low-level
+dispatcher converts handler exceptions into CallToolResult(isError=True)
+results, which is the correct/idiomatic error channel for this SDK
+version (returning a CallToolResult from the handler gets double-wrapped
+by the dispatcher — verified in smoke tests).
+"""
+
+import asyncio
 import json
-import sys
 import os
+import sys
 
 # Add 'src' directory to Python path
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
@@ -10,31 +35,79 @@ from mcp.server import Server
 from mcp.server.stdio import stdio_server
 
 from cse_mcp.data.cse_api import (
-    get_company_info,
-    get_market_summary,
     get_all_sectors,
     get_chart_data,
+    get_company_info,
+    get_market_status,
+    get_market_summary,
     get_top_gainers,
     get_top_losers,
     get_top_volume,
 )
 from cse_mcp.data.tv_api import (
-    get_indicators,
+    VALID_SOURCES,
     get_bulk_indicators,
+    get_indicators,
     screen_by_recommendation,
     screen_by_rsi,
-    INTERVAL_MAP,
 )
 
 app = Server("cse-market-mcp")
+
+
+class ToolError(Exception):
+    """Raised for tool errors; dispatcher turns this into isError=True."""
 
 
 def ok(data) -> list:
     return [types.TextContent(type="text", text=json.dumps(data, indent=2))]
 
 
-def fail(msg: str) -> list:
-    return [types.TextContent(type="text", text=json.dumps({"error": msg}))]
+def fail(msg: str):
+    raise ToolError(json.dumps({"error": msg}))
+
+
+async def _run(fn, *args):
+    """Run a blocking data-layer function off the event loop."""
+    return await asyncio.to_thread(fn, *args)
+
+
+def _clamp_limit(arguments, default=10, maximum=50):
+    try:
+        limit = int(arguments.get("limit", default))
+    except (TypeError, ValueError):
+        limit = default
+    return max(1, min(limit, maximum))
+
+
+def _source_arg(arguments):
+    source = str(arguments.get("source", "auto") or "auto").lower()
+    return source if source in VALID_SOURCES else "auto"
+
+
+_SOURCE_SCHEMA = {
+    "type": "string",
+    "description": (
+        "Data source for indicators. 'auto' (default): TradingView Scanner "
+        "direct, falling back to local calculation from CSE candles if "
+        "TradingView is unavailable. 'tradingview': TradingView only. "
+        "'local': calculate locally from CSE chart data only."
+    ),
+    "enum": ["auto", "tradingview", "local"],
+    "default": "auto",
+}
+
+_INTERVAL_SCHEMA = {
+    "type": "string",
+    "description": "Timeframe: 1m, 5m, 15m, 30m, 1h, 2h, 4h, 1d, 1w, 1M. "
+    "Local calculation supports 1d/1w/1M (uses CSE daily candles).",
+    "default": "1d",
+}
+
+_SYMBOL_SCHEMA = {
+    "type": "string",
+    "description": "CSE stock symbol e.g. LOLC.N0000, JKH.N0000, COMB.N0000",
+}
 
 
 @app.list_tools()
@@ -43,50 +116,51 @@ async def list_tools() -> list[types.Tool]:
         types.Tool(
             name="get_stock_price",
             description=(
-                "Get real-time price, change percentage, and market cap for a "
-                "CSE-listed stock. Returns last traded price and timestamp. "
-                "Example symbol: LOLC.N0000, JKH.N0000, COMB.N0000"
+                "Layer 1 (CSE direct): real-time price, change percentage, "
+                "and market cap for a CSE-listed stock. Example: LOLC.N0000"
             ),
             inputSchema={
                 "type": "object",
-                "properties": {
-                    "symbol": {
-                        "type": "string",
-                        "description": "CSE stock symbol e.g. LOLC.N0000",
-                    }
-                },
+                "properties": {"symbol": _SYMBOL_SCHEMA},
                 "required": ["symbol"],
             },
         ),
         types.Tool(
+            name="get_market_status",
+            description=(
+                "Layer 1 (CSE direct): is the Colombo Stock Exchange open "
+                "right now? Check this first on weekends/holidays."
+            ),
+            inputSchema={"type": "object", "properties": {}},
+        ),
+        types.Tool(
             name="get_market_summary",
             description=(
-                "Get today's CSE market summary including ASPI and S&P SL20 "
-                "index values, change, turnover, and volume."
+                "Layer 1 (CSE direct): today's CSE market summary including "
+                "ASPI and S&P SL20 index values, change, turnover, volume, "
+                "foreign/domestic purchases and sales."
             ),
             inputSchema={"type": "object", "properties": {}},
         ),
         types.Tool(
             name="get_sectors",
             description=(
-                "Get performance data for all CSE sectors including index value, "
-                "percentage change, turnover, and volume."
+                "Layer 1 (CSE direct): performance of all CSE sectors — "
+                "index value, percentage change, turnover, volume."
             ),
             inputSchema={"type": "object", "properties": {}},
         ),
         types.Tool(
             name="get_chart_data",
             description=(
-                "Get historical OHLCV (open, high, low, close, volume) candlestick "
-                "data for a CSE stock. Useful for trend analysis and charting."
+                "Layer 1 (CSE direct): historical OHLCV candlestick data "
+                "for a CSE stock. Periods: 1D, 1W, 1M, 3M, 6M, 1Y. "
+                "1W is built by aggregating daily candles locally."
             ),
             inputSchema={
                 "type": "object",
                 "properties": {
-                    "symbol": {
-                        "type": "string",
-                        "description": "CSE stock symbol e.g. LOLC.N0000",
-                    },
+                    "symbol": _SYMBOL_SCHEMA,
                     "period": {
                         "type": "string",
                         "description": "Period: 1D, 1W, 1M, 3M, 6M, 1Y",
@@ -99,71 +173,52 @@ async def list_tools() -> list[types.Tool]:
         ),
         types.Tool(
             name="get_top_gainers",
-            description=(
-                "Get today's top gaining stocks on the CSE by percentage change."
-            ),
+            description="Layer 1 (CSE direct): today's top gaining stocks by percentage change.",
             inputSchema={
                 "type": "object",
                 "properties": {
-                    "limit": {
-                        "type": "integer",
-                        "description": "Number of stocks to return (default 10, max 50)",
-                        "default": 10,
-                    }
+                    "limit": {"type": "integer", "description": "Number to return (default 10, max 50)", "default": 10}
                 },
             },
         ),
         types.Tool(
             name="get_top_losers",
-            description=(
-                "Get today's top losing stocks on the CSE by percentage change."
-            ),
+            description="Layer 1 (CSE direct): today's top losing stocks by percentage change.",
             inputSchema={
                 "type": "object",
                 "properties": {
-                    "limit": {
-                        "type": "integer",
-                        "description": "Number of stocks to return (default 10, max 50)",
-                        "default": 10,
-                    }
+                    "limit": {"type": "integer", "description": "Number to return (default 10, max 50)", "default": 10}
                 },
             },
         ),
         types.Tool(
             name="get_top_volume",
-            description=(
-                "Get today's most actively traded stocks on the CSE by volume."
-            ),
+            description="Layer 1 (CSE direct): today's most actively traded stocks by volume.",
             inputSchema={
                 "type": "object",
                 "properties": {
-                    "limit": {
-                        "type": "integer",
-                        "description": "Number of stocks to return (default 10, max 50)",
-                        "default": 10,
-                    }
+                    "limit": {"type": "integer", "description": "Number to return (default 10, max 50)", "default": 10}
                 },
             },
         ),
         types.Tool(
             name="get_technical_indicators",
             description=(
-                "Get full technical analysis for a CSE stock from TradingView. "
-                "Includes RSI, MACD, Bollinger Bands, EMA, SMA, ADX, Stochastic, "
-                "CCI, and overall buy/sell/neutral recommendation."
+                "Technical analysis for a CSE stock. Layer 2 (TradingView "
+                "Scanner direct) is tried first; in 'auto' mode it falls "
+                "back to Layer 3 local calculation (RSI/MACD/EMA/SMA/"
+                "Bollinger from CSE candles). Response includes 'source' "
+                "so you can tell which layer produced the numbers. "
+                "Includes RSI, MACD, Bollinger Bands, EMA, SMA, ADX, "
+                "Stochastic, CCI and overall BUY/SELL/NEUTRAL. "
+                "Example symbol: LOLC.N0000"
             ),
             inputSchema={
                 "type": "object",
                 "properties": {
-                    "symbol": {
-                        "type": "string",
-                        "description": "CSE stock symbol e.g. LOLC.N0000",
-                    },
-                    "interval": {
-                        "type": "string",
-                        "description": "Timeframe: 1m, 5m, 15m, 30m, 1h, 2h, 4h, 1d, 1w, 1M",
-                        "default": "1d",
-                    },
+                    "symbol": _SYMBOL_SCHEMA,
+                    "interval": _INTERVAL_SCHEMA,
+                    "source": _SOURCE_SCHEMA,
                 },
                 "required": ["symbol"],
             },
@@ -171,8 +226,10 @@ async def list_tools() -> list[types.Tool]:
         types.Tool(
             name="get_bulk_indicators",
             description=(
-                "Get summary-level technical indicators (RSI, MACD, recommendation) "
-                "for multiple CSE stocks at once. Efficient for comparing stocks."
+                "Summary technical indicators (RSI, MACD, recommendation) "
+                "for multiple CSE stocks at once — one TradingView Scanner "
+                "POST for all symbols, with per-symbol local fallback in "
+                "'auto' mode. Efficient for comparing a watchlist."
             ),
             inputSchema={
                 "type": "object",
@@ -182,11 +239,8 @@ async def list_tools() -> list[types.Tool]:
                         "items": {"type": "string"},
                         "description": "List of CSE symbols e.g. ['LOLC.N0000', 'JKH.N0000']",
                     },
-                    "interval": {
-                        "type": "string",
-                        "description": "Timeframe: 1d, 1w, 1M etc.",
-                        "default": "1d",
-                    },
+                    "interval": _INTERVAL_SCHEMA,
+                    "source": _SOURCE_SCHEMA,
                 },
                 "required": ["symbols"],
             },
@@ -194,27 +248,21 @@ async def list_tools() -> list[types.Tool]:
         types.Tool(
             name="screen_by_recommendation",
             description=(
-                "Filter a list of CSE stocks by TradingView recommendation signal. "
-                "Useful for finding all BUY or SELL stocks in a watchlist."
+                "Filter a list of CSE stocks by technical recommendation "
+                "signal (BUY / STRONG_BUY / SELL / STRONG_SELL / NEUTRAL). "
+                "Uses the hybrid Layer 2 -> Layer 3 pipeline."
             ),
             inputSchema={
                 "type": "object",
                 "properties": {
-                    "symbols": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "List of CSE symbols to screen",
-                    },
+                    "symbols": {"type": "array", "items": {"type": "string"}, "description": "List of CSE symbols to screen"},
                     "recommendation": {
                         "type": "string",
                         "description": "Signal to filter by",
                         "enum": ["BUY", "STRONG_BUY", "SELL", "STRONG_SELL", "NEUTRAL"],
                     },
-                    "interval": {
-                        "type": "string",
-                        "description": "Timeframe: 1d, 1w, 1M",
-                        "default": "1d",
-                    },
+                    "interval": _INTERVAL_SCHEMA,
+                    "source": _SOURCE_SCHEMA,
                 },
                 "required": ["symbols", "recommendation"],
             },
@@ -222,33 +270,19 @@ async def list_tools() -> list[types.Tool]:
         types.Tool(
             name="screen_by_rsi",
             description=(
-                "Filter a list of CSE stocks by RSI range. "
-                "RSI below 30 indicates oversold (potential buy). "
-                "RSI above 70 indicates overbought (potential sell)."
+                "Filter a list of CSE stocks by RSI range. RSI below 30 "
+                "indicates oversold (potential buy); above 70 overbought "
+                "(potential sell). Uses the hybrid Layer 2 -> Layer 3 "
+                "pipeline."
             ),
             inputSchema={
                 "type": "object",
                 "properties": {
-                    "symbols": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "List of CSE symbols to screen",
-                    },
-                    "min_rsi": {
-                        "type": "number",
-                        "description": "Minimum RSI value (default 0)",
-                        "default": 0,
-                    },
-                    "max_rsi": {
-                        "type": "number",
-                        "description": "Maximum RSI value (default 100)",
-                        "default": 100,
-                    },
-                    "interval": {
-                        "type": "string",
-                        "description": "Timeframe: 1d, 1w, 1M",
-                        "default": "1d",
-                    },
+                    "symbols": {"type": "array", "items": {"type": "string"}, "description": "List of CSE symbols to screen"},
+                    "min_rsi": {"type": "number", "description": "Minimum RSI value (default 0)", "default": 0},
+                    "max_rsi": {"type": "number", "description": "Maximum RSI value (default 100)", "default": 100},
+                    "interval": _INTERVAL_SCHEMA,
+                    "source": _SOURCE_SCHEMA,
                 },
                 "required": ["symbols"],
             },
@@ -258,81 +292,108 @@ async def list_tools() -> list[types.Tool]:
 
 @app.call_tool()
 async def call_tool(name: str, arguments: dict) -> list:
+    arguments = arguments or {}
+    try:
+        if name == "get_stock_price":
+            symbol = str(arguments.get("symbol", "")).strip().upper()
+            if not symbol:
+                return fail("symbol is required")
+            data, error = await _run(get_company_info, symbol)
+            return fail(error) if error else ok(data)
 
-    if name == "get_stock_price":
-        symbol = arguments.get("symbol", "").strip().upper()
-        if not symbol:
-            return fail("symbol is required")
-        data, error = get_company_info(symbol)
-        return fail(error) if error else ok(data)
+        if name == "get_market_status":
+            data, error = await _run(get_market_status)
+            return fail(error) if error else ok(data)
 
-    if name == "get_market_summary":
-        data, error = get_market_summary()
-        return fail(error) if error else ok(data)
+        if name == "get_market_summary":
+            data, error = await _run(get_market_summary)
+            return fail(error) if error else ok(data)
 
-    if name == "get_sectors":
-        data, error = get_all_sectors()
-        return fail(error) if error else ok(data)
+        if name == "get_sectors":
+            data, error = await _run(get_all_sectors)
+            return fail(error) if error else ok(data)
 
-    if name == "get_chart_data":
-        symbol = arguments.get("symbol", "").strip().upper()
-        period = arguments.get("period", "1M")
-        if not symbol:
-            return fail("symbol is required")
-        data, error = get_chart_data(symbol, period)
-        return fail(error) if error else ok(data)
+        if name == "get_chart_data":
+            symbol = str(arguments.get("symbol", "")).strip().upper()
+            period = arguments.get("period", "1M")
+            if not symbol:
+                return fail("symbol is required")
+            data, error = await _run(get_chart_data, symbol, period)
+            return fail(error) if error else ok(data)
 
-    if name == "get_top_gainers":
-        limit = min(int(arguments.get("limit", 10)), 50)
-        data, error = get_top_gainers(limit)
-        return fail(error) if error else ok(data)
+        if name == "get_top_gainers":
+            data, error = await _run(get_top_gainers, _clamp_limit(arguments))
+            return fail(error) if error else ok(data)
 
-    if name == "get_top_losers":
-        limit = min(int(arguments.get("limit", 10)), 50)
-        data, error = get_top_losers(limit)
-        return fail(error) if error else ok(data)
+        if name == "get_top_losers":
+            data, error = await _run(get_top_losers, _clamp_limit(arguments))
+            return fail(error) if error else ok(data)
 
-    if name == "get_top_volume":
-        limit = min(int(arguments.get("limit", 10)), 50)
-        data, error = get_top_volume(limit)
-        return fail(error) if error else ok(data)
+        if name == "get_top_volume":
+            data, error = await _run(get_top_volume, _clamp_limit(arguments))
+            return fail(error) if error else ok(data)
 
-    if name == "get_technical_indicators":
-        symbol = arguments.get("symbol", "").strip().upper()
-        interval = arguments.get("interval", "1d")
-        if not symbol:
-            return fail("symbol is required")
-        data, error = get_indicators(symbol, interval)
-        return fail(error) if error else ok(data)
+        if name == "get_technical_indicators":
+            symbol = str(arguments.get("symbol", "")).strip().upper()
+            if not symbol:
+                return fail("symbol is required")
+            data, error = await _run(
+                get_indicators,
+                symbol,
+                arguments.get("interval", "1d"),
+                _source_arg(arguments),
+            )
+            return fail(error) if error else ok(data)
 
-    if name == "get_bulk_indicators":
-        symbols = [s.strip().upper() for s in arguments.get("symbols", [])]
-        interval = arguments.get("interval", "1d")
-        if not symbols:
-            return fail("symbols list is required")
-        data, error = get_bulk_indicators(symbols, interval)
-        return fail(error) if error else ok(data)
+        if name == "get_bulk_indicators":
+            symbols = [str(s).strip().upper() for s in arguments.get("symbols", []) if str(s).strip()]
+            if not symbols:
+                return fail("symbols list is required")
+            data, error = await _run(
+                get_bulk_indicators,
+                symbols,
+                arguments.get("interval", "1d"),
+                _source_arg(arguments),
+            )
+            return fail(error) if error else ok(data)
 
-    if name == "screen_by_recommendation":
-        symbols = [s.strip().upper() for s in arguments.get("symbols", [])]
-        recommendation = arguments.get("recommendation", "BUY")
-        interval = arguments.get("interval", "1d")
-        if not symbols:
-            return fail("symbols list is required")
-        data, error = screen_by_recommendation(symbols, recommendation, interval)
-        return fail(error) if error else ok(data)
+        if name == "screen_by_recommendation":
+            symbols = [str(s).strip().upper() for s in arguments.get("symbols", []) if str(s).strip()]
+            if not symbols:
+                return fail("symbols list is required")
+            data, error = await _run(
+                screen_by_recommendation,
+                symbols,
+                arguments.get("recommendation", "BUY"),
+                arguments.get("interval", "1d"),
+                _source_arg(arguments),
+            )
+            return fail(error) if error else ok(data)
 
-    if name == "screen_by_rsi":
-        symbols = [s.strip().upper() for s in arguments.get("symbols", [])]
-        min_rsi = float(arguments.get("min_rsi", 0))
-        max_rsi = float(arguments.get("max_rsi", 100))
-        interval = arguments.get("interval", "1d")
-        if not symbols:
-            return fail("symbols list is required")
-        data, error = screen_by_rsi(symbols, min_rsi, max_rsi, interval)
-        return fail(error) if error else ok(data)
+        if name == "screen_by_rsi":
+            symbols = [str(s).strip().upper() for s in arguments.get("symbols", []) if str(s).strip()]
+            if not symbols:
+                return fail("symbols list is required")
+            try:
+                min_rsi = float(arguments.get("min_rsi", 0))
+                max_rsi = float(arguments.get("max_rsi", 100))
+            except (TypeError, ValueError):
+                return fail("min_rsi and max_rsi must be numbers")
+            data, error = await _run(
+                screen_by_rsi,
+                symbols,
+                min_rsi,
+                max_rsi,
+                arguments.get("interval", "1d"),
+                _source_arg(arguments),
+            )
+            return fail(error) if error else ok(data)
 
-    return fail(f"Unknown tool: {name}")
+        return fail(f"Unknown tool: {name}")
+    except ToolError:
+        raise
+    except Exception as e:  # never crash the MCP session on one bad call
+        fail(f"Internal error in {name}: {e}")
 
 
 async def main():
@@ -341,6 +402,4 @@ async def main():
 
 
 if __name__ == "__main__":
-    import asyncio
-
     asyncio.run(main())

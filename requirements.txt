@@ -1,3 +1,17 @@
-mcp
-requests
-tradingview_ta
+# Pinned: mcp 1.12.x lowlevel Server API is used in server.py.
+# mcp 2.x changed that API, and pydantic >=2.12 breaks mcp 1.12 imports.
+mcp==1.12.4
+pydantic==2.11.7
+requests>=2.32,<3
+
+# NOTE: tradingview_ta has been REMOVED. Layer 2 now calls the
+# TradingView Scanner endpoint directly (src/cse_mcp/data/tv_scanner.py),
+# and Layer 3 computes indicators locally from CSE candles
+# (src/cse_mcp/data/indicators.py) — no extra dependencies required.
+#
+# pandas-ta is intentionally NOT a hard dependency: at time of writing
+# it has no build available for Python 3.11 on PyPI (requires >=3.12),
+# and the local engine implements the same standard formulas
+# (Wilder RSI, MACD, EMA, Bollinger) in pure Python. If you are on
+# Python 3.12+ you may optionally `pip install pandas-ta` for offline
+# cross-checking of the local numbers, but the server does not need it.

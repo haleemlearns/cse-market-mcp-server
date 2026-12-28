@@ -1,251 +1,192 @@
-import time
-import json
-import requests as _requests
-from tradingview_ta import TA_Handler, Interval, get_multiple_analysis
+"""Hybrid technical-analysis layer (Layer 2 + Layer 3 orchestrator).
 
-EXCHANGE = "CSELK"
-SCREENER = "srilanka"
+Data-source strategy for every indicator request:
+  source="auto" (default)
+      1. Layer 2: TradingView Scanner DIRECT (tv_scanner.py) — one POST,
+         real TradingView values.
+      2. If Layer 2 fails for a symbol (429 / network / no data):
+         Layer 3: local calculation (indicators.py) from CSE candles.
+         The response is labelled source="local_calculation" and carries
+         a "fallback_reason" so the AI/user knows exactly what happened.
+  source="tradingview"
+      Layer 2 only — error if TradingView is unreachable (no fallback).
+  source="local"
+      Layer 3 only — skip TradingView entirely (good for testing the
+      fallback engine, or when you want values computed purely from
+      cse.lk candles you can audit yourself).
 
-INTERVAL_MAP = {
-    "1m": Interval.INTERVAL_1_MINUTE,
-    "5m": Interval.INTERVAL_5_MINUTES,
-    "15m": Interval.INTERVAL_15_MINUTES,
-    "30m": Interval.INTERVAL_30_MINUTES,
-    "1h": Interval.INTERVAL_1_HOUR,
-    "2h": Interval.INTERVAL_2_HOURS,
-    "4h": Interval.INTERVAL_4_HOURS,
-    "1d": Interval.INTERVAL_1_DAY,
-    "1w": Interval.INTERVAL_1_WEEK,
-    "1M": Interval.INTERVAL_1_MONTH,
-}
+Public function signatures and response shapes are backwards compatible
+with the original tradingview_ta-based implementation; the only new
+fields are additive ("source", optional "fallback_reason",
+"candle_count" in local mode).
+"""
 
+from cse_mcp.data import cse_api, indicators, tv_scanner
+
+EXCHANGE = tv_scanner.EXCHANGE
+SCREENER = tv_scanner.SCREENER
+
+# Backwards-compatible name: previously mapped to tradingview_ta
+# Interval enum members. Now maps interval -> scanner column suffix.
+INTERVAL_MAP = dict(tv_scanner.INTERVAL_SUFFIX)
+VALID_INTERVALS = tv_scanner.VALID_INTERVALS
+VALID_SOURCES = ("auto", "tradingview", "local")
+
+INTRADAY_INTERVALS = {"1m", "5m", "15m", "30m", "1h", "2h", "4h"}
 DEFAULT_INTERVAL = "1d"
 
-# Retry config
-MAX_RETRIES = 4
-BASE_DELAY = 3.0  # seconds — first retry wait
-BACKOFF_MULT = 2.0  # each retry doubles the wait: 3s, 6s, 12s, 24s
-
-
-def _resolve_interval(interval: str):
-    key = interval if interval == "1M" else interval.lower()
-    resolved = INTERVAL_MAP.get(key)
-    if not resolved:
-        return (
-            None,
-            f"Invalid interval '{interval}'. Valid: {list(INTERVAL_MAP.keys())}",
-        )
-    return resolved, None
-
-
-def _retry(fn, *args, **kwargs):
-    """
-    Call fn(*args, **kwargs) with exponential backoff retry.
-    Retries on:
-      - Exception containing "429"
-      - json.JSONDecodeError (empty body from TradingView)
-      - ValueError "Expecting value" (same empty body)
-    """
-    delay = BASE_DELAY
-    last_error = None
-
-    for attempt in range(1, MAX_RETRIES + 1):
-        try:
-            result = fn(*args, **kwargs)
-            return result, None
-        except (json.JSONDecodeError, ValueError) as e:
-            msg = str(e)
-            if "Expecting value" in msg or "line 1 column 1" in msg:
-                last_error = f"TradingView returned empty response (attempt {attempt}/{MAX_RETRIES})"
-            else:
-                return None, str(e)
-        except Exception as e:
-            msg = str(e)
-            if "429" in msg or "rate" in msg.lower():
-                last_error = f"Rate limited HTTP 429 (attempt {attempt}/{MAX_RETRIES})"
-            else:
-                return None, msg
-
-        if attempt < MAX_RETRIES:
-            time.sleep(delay)
-            delay *= BACKOFF_MULT
-
-    return (
-        None,
-        f"TradingView blocked after {MAX_RETRIES} retries. Last error: {last_error}. Wait 1-2 minutes and try again.",
-    )
-
-
-def get_indicators(symbol: str, interval: str = DEFAULT_INTERVAL) -> tuple:
-    """
-    Full technical analysis for one CSE symbol.
-    Uses retry with exponential backoff.
-    """
-    tv_interval, error = _resolve_interval(interval)
-    if error:
-        return None, error
-
-    def _fetch():
-        handler = TA_Handler(
-            symbol=symbol,
-            screener=SCREENER,
-            exchange=EXCHANGE,
-            interval=tv_interval,
-            timeout=15,
-        )
-        return handler.get_analysis()
-
-    analysis, error = _retry(_fetch)
-    if error:
-        return None, error
-
-    ind = analysis.indicators
-    summary = analysis.summary
-    osc = analysis.oscillators
-    ma = analysis.moving_averages
-
+# Bulk summary subset (same keys as the original implementation, plus
+# an additive per-symbol "source").
+def _bulk_summary(public, symbol, interval):
+    if "error" in public:
+        return {"error": public["error"]}
+    ind = public.get("oscillators", {})
+    ma = public.get("moving_averages", {})
+    price = public.get("price", {})
+    bb = public.get("bollinger_bands", {})
+    summary = public.get("summary", {})
     return {
-        "symbol": symbol,
+        "recommendation": summary.get("recommendation"),
+        "buy": summary.get("buy"),
+        "neutral": summary.get("neutral"),
+        "sell": summary.get("sell"),
+        "rsi": ind.get("rsi"),
+        "macd": ind.get("macd"),
+        "macd_signal": ind.get("macd_signal"),
+        "close": price.get("close"),
+        "volume": price.get("volume"),
+        "bb_upper": bb.get("upper"),
+        "bb_lower": bb.get("lower"),
+        "ema_20": ma.get("ema_20"),
+        "sma_50": ma.get("sma_50"),
+        "source": public.get("source"),
         "interval": interval,
-        "summary": {
-            "recommendation": summary.get("RECOMMENDATION"),
-            "buy": summary.get("BUY"),
-            "neutral": summary.get("NEUTRAL"),
-            "sell": summary.get("SELL"),
-        },
-        "price": {
-            "close": ind.get("close"),
-            "open": ind.get("open"),
-            "high": ind.get("high"),
-            "low": ind.get("low"),
-            "volume": ind.get("volume"),
-        },
-        "oscillators": {
-            "rsi": ind.get("RSI"),
-            "rsi_prev": ind.get("RSI[1]"),
-            "macd": ind.get("MACD.macd"),
-            "macd_signal": ind.get("MACD.signal"),
-            "stoch_k": ind.get("Stoch.K"),
-            "stoch_d": ind.get("Stoch.D"),
-            "cci_20": ind.get("CCI20"),
-            "adx": ind.get("ADX"),
-            "mom": ind.get("Mom"),
-            "ao": ind.get("AO"),
-            "summary": {
-                "recommendation": osc.get("RECOMMENDATION"),
-                "buy": osc.get("BUY"),
-                "neutral": osc.get("NEUTRAL"),
-                "sell": osc.get("SELL"),
-            },
-        },
-        "moving_averages": {
-            "ema_10": ind.get("EMA10"),
-            "ema_20": ind.get("EMA20"),
-            "ema_50": ind.get("EMA50"),
-            "ema_200": ind.get("EMA200"),
-            "sma_10": ind.get("SMA10"),
-            "sma_20": ind.get("SMA20"),
-            "sma_50": ind.get("SMA50"),
-            "sma_200": ind.get("SMA200"),
-            "vwma": ind.get("VWMA"),
-            "hull": ind.get("HullMA9"),
-            "summary": {
-                "recommendation": ma.get("RECOMMENDATION"),
-                "buy": ma.get("BUY"),
-                "neutral": ma.get("NEUTRAL"),
-                "sell": ma.get("SELL"),
-            },
-        },
-        "bollinger_bands": {
-            "upper": ind.get("BB.upper"),
-            "middle": ind.get("BB.middle"),
-            "lower": ind.get("BB.lower"),
-            "width": (
-                round(ind.get("BB.upper", 0) - ind.get("BB.lower", 0), 4)
-                if ind.get("BB.upper") and ind.get("BB.lower")
-                else None
-            ),
-        },
-    }, None
+    }
 
 
-def get_bulk_indicators(symbols: list, interval: str = DEFAULT_INTERVAL) -> tuple:
-    """
-    Summary indicators for multiple symbols in ONE TradingView request.
-    Use this instead of calling get_indicators() in a loop.
-    Uses retry with exponential backoff.
-    """
-    tv_interval, error = _resolve_interval(interval)
-    if error:
-        return None, error
-
-    tv_symbols = [f"{EXCHANGE}:{s}" for s in symbols]
-
-    def _fetch():
-        return get_multiple_analysis(
-            screener=SCREENER,
-            interval=tv_interval,
-            symbols=tv_symbols,
-            timeout=20,
+def _local_indicators(symbol, interval):
+    """Layer 3 for one symbol: CSE candles -> local indicator engine."""
+    if interval in INTRADAY_INTERVALS:
+        return None, (
+            f"Local calculation does not support intraday interval '{interval}': "
+            "CSE chart data is daily. Use interval '1d', '1w' or '1M' for local "
+            "mode, or source='tradingview' for intraday TradingView values."
         )
-
-    raw, error = _retry(_fetch)
+    lookback = "1Y" if interval in ("1w", "1M") else "6M"
+    candles, error = cse_api.fetch_daily_candles(symbol, lookback)
     if error:
-        return None, error
+        return None, f"Layer 3 (local) failed: {error}"
+    if interval in ("1w", "1M"):
+        candles = indicators.resample_candles(candles, interval)
+    data, error = indicators.compute_indicators(candles, symbol, interval)
+    if error:
+        return None, f"Layer 3 (local) failed: {error}"
+    return data, None
+
+
+def get_indicators(symbol: str, interval: str = DEFAULT_INTERVAL, source: str = "auto") -> tuple:
+    """Full technical analysis for one CSE symbol (hybrid, see module docstring)."""
+    symbol = (symbol or "").strip().upper()
+    if not symbol:
+        return None, "symbol is required"
+    if interval not in VALID_INTERVALS:
+        return None, f"Invalid interval '{interval}'. Valid: {VALID_INTERVALS}"
+    if source not in VALID_SOURCES:
+        return None, f"Invalid source '{source}'. Valid: {list(VALID_SOURCES)}"
+
+    scanner_error = None
+    if source in ("auto", "tradingview"):
+        data, scanner_error = tv_scanner.scan_one(symbol, interval)
+        if data is not None:
+            return data, None
+        if source == "tradingview":
+            return None, scanner_error
+
+    # auto + scanner failed, or explicit local
+    data, local_error = _local_indicators(symbol, interval)
+    if data is not None:
+        if scanner_error:
+            data = dict(data)
+            data["fallback_reason"] = f"TradingView scanner unavailable: {scanner_error}"
+        return data, None
+
+    if scanner_error:
+        return None, f"Layer 2 (TradingView) failed: {scanner_error} | {local_error}"
+    return None, local_error
+
+
+def get_bulk_indicators(symbols: list, interval: str = DEFAULT_INTERVAL, source: str = "auto") -> tuple:
+    """Summary indicators for many symbols. Layer 2 = ONE scanner POST;
+    in auto mode any symbol the scanner missed falls back to Layer 3."""
+    symbols = [s.strip().upper() for s in (symbols or []) if s and s.strip()]
+    if not symbols:
+        return None, "symbols list is required"
+    if interval not in VALID_INTERVALS:
+        return None, f"Invalid interval '{interval}'. Valid: {VALID_INTERVALS}"
+    if source not in VALID_SOURCES:
+        return None, f"Invalid source '{source}'. Valid: {list(VALID_SOURCES)}"
 
     results = {}
-    for key, analysis in raw.items():
-        symbol = key.replace(f"{EXCHANGE}:", "")
-        if analysis is None:
-            results[symbol] = {"error": "No data returned"}
-            continue
-        ind = analysis.indicators
-        summary = analysis.summary
-        results[symbol] = {
-            "recommendation": summary.get("RECOMMENDATION"),
-            "buy": summary.get("BUY"),
-            "neutral": summary.get("NEUTRAL"),
-            "sell": summary.get("SELL"),
-            "rsi": ind.get("RSI"),
-            "macd": ind.get("MACD.macd"),
-            "macd_signal": ind.get("MACD.signal"),
-            "close": ind.get("close"),
-            "volume": ind.get("volume"),
-            "bb_upper": ind.get("BB.upper"),
-            "bb_lower": ind.get("BB.lower"),
-            "ema_20": ind.get("EMA20"),
-            "sma_50": ind.get("SMA50"),
-        }
-    return results, None
+    scanner_error = None
+    missing = list(symbols)
+
+    if source in ("auto", "tradingview"):
+        scanned, scanner_error = tv_scanner.scan_indicators(symbols, interval)
+        if scanned is not None:
+            missing = []
+            for symbol in symbols:
+                public = scanned.get(symbol, {})
+                if "error" in public:
+                    if source == "auto":
+                        missing.append(symbol)
+                    else:
+                        results[symbol] = {"error": public["error"]}
+                else:
+                    results[symbol] = _bulk_summary(public, symbol, interval)
+        elif source == "tradingview":
+            return None, scanner_error
+
+    if source == "local":
+        missing = list(symbols)
+
+    for symbol in missing:
+        data, local_error = _local_indicators(symbol, interval)
+        if data is not None:
+            results[symbol] = _bulk_summary(data, symbol, interval)
+        else:
+            results[symbol] = {
+                "error": (
+                    f"{local_error}"
+                    + (f" (TradingView also failed: {scanner_error})" if scanner_error else "")
+                )
+            }
+
+    # Preserve caller order in the returned dict
+    ordered = {symbol: results[symbol] for symbol in symbols if symbol in results}
+    return ordered, None
 
 
-def screen_by_recommendation(
-    symbols: list,
-    recommendation: str,
-    interval: str = DEFAULT_INTERVAL,
-) -> tuple:
-    bulk, error = get_bulk_indicators(symbols, interval)
+def screen_by_recommendation(symbols: list, recommendation: str, interval: str = DEFAULT_INTERVAL, source: str = "auto") -> tuple:
+    bulk, error = get_bulk_indicators(symbols, interval, source)
     if error:
         return None, error
-    target = recommendation.upper()
+    target = (recommendation or "").upper()
     return {
         sym: data
         for sym, data in bulk.items()
-        if data.get("recommendation", "").upper() == target
+        if isinstance(data, dict)
+        and str(data.get("recommendation", "")).upper() == target
     }, None
 
 
-def screen_by_rsi(
-    symbols: list,
-    min_rsi: float = 0,
-    max_rsi: float = 100,
-    interval: str = DEFAULT_INTERVAL,
-) -> tuple:
-    bulk, error = get_bulk_indicators(symbols, interval)
+def screen_by_rsi(symbols: list, min_rsi: float = 0, max_rsi: float = 100, interval: str = DEFAULT_INTERVAL, source: str = "auto") -> tuple:
+    bulk, error = get_bulk_indicators(symbols, interval, source)
     if error:
         return None, error
     return {
         sym: data
         for sym, data in bulk.items()
-        if isinstance(data.get("rsi"), float) and min_rsi <= data["rsi"] <= max_rsi
+        if isinstance(data, dict)
+        and isinstance(data.get("rsi"), (int, float))
+        and min_rsi <= data["rsi"] <= max_rsi
     }, None
