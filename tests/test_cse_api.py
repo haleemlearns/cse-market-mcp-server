@@ -89,5 +89,71 @@ class TestMarketStatusAndTrades(unittest.TestCase):
         self.assertIn("503", error)
 
 
+class TestLiveMarketSummary(unittest.TestCase):
+    """Fixtures are the exact live payloads verified 28 Dec 2026."""
+
+    LIVE_ASPI = {"id": 37476769, "value": 20678.81, "lowValue": 20678.66,
+                 "highValue": 20825.59, "change": -112.14,
+                 "percentage": -0.5393692928894543, "sectorId": 1.0,
+                 "timestamp": 1798450020279}
+    LIVE_SNP = {"id": 37476766, "value": 5965.46, "lowValue": 5962.59,
+                "highValue": 6020.5, "change": -33.97,
+                "percentage": -0.57, "sectorId": 40.0,
+                "timestamp": 1798448418871}
+    LIVE_MKT = {"id": 37472037, "tradeVolume": 2.0584464792E9,
+                "shareVolume": 60825620, "tradeDate": 1798450020279,
+                "trades": 15771}
+
+    def setUp(self):
+        cse_api.clear_caches()
+
+    def test_live_combined_matches_intraday_feed(self):
+        with patch.object(
+            cse_api, "_post",
+            side_effect=[(self.LIVE_ASPI, None), (self.LIVE_SNP, None), (self.LIVE_MKT, None)],
+        ) as post:
+            data, error = cse_api.get_live_market_summary()
+        self.assertIsNone(error)
+        self.assertEqual([c.args[0] for c in post.call_args_list],
+                         ["aspiData", "snpData", "marketSummery"])
+        self.assertEqual(data["aspi"]["value"], 20678.81)
+        self.assertEqual(data["aspi"]["change_pct"], -0.5393692928894543)
+        self.assertEqual(data["sp_sl20"]["value"], 5965.46)
+        self.assertEqual(data["market"]["trades"], 15771)
+        self.assertEqual(data["market"]["share_volume"], 60825620)
+        # each endpoint keeps its own as-of timestamp (they can differ)
+        self.assertEqual(data["aspi"]["as_of_epoch_ms"], 1798450020279)
+        self.assertEqual(data["sp_sl20"]["as_of_epoch_ms"], 1798448418871)
+        self.assertTrue(data["aspi"]["as_of_sri_lanka"].startswith("2026-12-28"))
+        # cached: second call makes no new HTTP calls
+        with patch.object(cse_api, "_post", side_effect=AssertionError("must be cached")):
+            again, err2 = cse_api.get_live_market_summary()
+        self.assertIsNone(err2)
+        self.assertEqual(again["aspi"]["value"], 20678.81)
+
+    def test_live_partial_failure_still_returns_what_worked(self):
+        with patch.object(
+            cse_api, "_post",
+            side_effect=[(None, "timeout"), (self.LIVE_SNP, None), (self.LIVE_MKT, None)],
+        ):
+            data, error = cse_api.get_live_market_summary()
+        self.assertIsNone(error)
+        self.assertIn("aspi", data["errors"])
+        self.assertEqual(data["sp_sl20"]["value"], 5965.46)
+
+    def test_daily_summary_now_labels_freshness_and_date(self):
+        # dailyMarketSummery fixture: tradeDate 1798050600000 = 24 Dec 2026 SL
+        payload = [[{"tradeDate": 1798050600000, "asi": 20790.95, "spp": 5999.43,
+                     "marketTurnover": 1.33e9, "tradesNo": 13407,
+                     "volumeOfTurnOverNumber": 50700000, "per": 9.2}]]
+        with patch.object(cse_api, "_post", return_value=(payload, None)):
+            data, error = cse_api.get_market_summary()
+        self.assertIsNone(error)
+        row = data[0]
+        self.assertEqual(row["summary_type"], "daily_completed_session")
+        self.assertIn("PREVIOUS trading day", row["freshness_note"])
+        self.assertTrue(row["trade_date_sri_lanka"].startswith("2026-12-24"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -92,12 +92,12 @@ export TV_MIN_GAP_SEC=1.0
 python -m pytest tests/ -q
 ```
 
-The test suite (47 tests) mocks cse.lk / TradingView HTTP, so it runs
+The test suite (50 tests) mocks cse.lk / TradingView HTTP, so it runs
 fully offline. It covers: the local indicator math (RSI/EMA/MACD/BB on
 known series), the CSE candle parser (including the compact
 `{"h","l","o","p","q","t"}` shape from the community docs), the
 scanner payload/response mapping, the Layer 2 → Layer 3 fallback logic,
-and the MCP tool layer (error handling, limits, 12 tools).
+and the MCP tool layer (error handling, limits, 13 tools).
 
 ### 3. Optional live smoke check
 
@@ -147,13 +147,14 @@ respective MCP config files (check their docs for the exact path).
 
 ---
 
-## Tools Available (12)
+## Tools Available (13)
 
 | Tool                      | Layer | Description                                          |
 |---------------------------|-------|------------------------------------------------------|
 | get_stock_price           | 1 CSE | Real-time price, change, market cap for one stock    |
 | get_market_status         | 1 CSE | Is the market open right now?                        |
-| get_market_summary        | 1 CSE | ASPI and S&P SL20 index values and daily stats       |
+| get_live_market_summary   | 1 CSE | LIVE current ASPI/S&P SL20 + turnover (per-index timestamps) |
+| get_market_summary        | 1 CSE | Completed-session daily summary — ⚠️ may be previous trading day until CSE publishes today's EOD (check `trade_date_sri_lanka`) |
 | get_sectors               | 1 CSE | All CSE sectors with change and turnover             |
 | get_chart_data            | 1 CSE | Historical OHLCV for 1D / 1W / 1M / 3M / 6M / 1Y   |
 | get_top_gainers           | 1 CSE | Today's biggest price gainers                        |

@@ -38,6 +38,7 @@ from cse_mcp.data.cse_api import (
     get_all_sectors,
     get_chart_data,
     get_company_info,
+    get_live_market_summary,
     get_market_status,
     get_market_summary,
     get_top_gainers,
@@ -134,11 +135,29 @@ async def list_tools() -> list[types.Tool]:
             inputSchema={"type": "object", "properties": {}},
         ),
         types.Tool(
+            name="get_live_market_summary",
+            description=(
+                "Layer 1 (CSE direct, LIVE): current-session ASPI and "
+                "S&P SL20 values with change %, day high/low, turnover, "
+                "share volume and trade count — each with its own "
+                "as_of timestamp (Sri Lanka time). USE THIS for "
+                "'today/current/live market' questions. For completed-"
+                "previous-session comparisons (foreign/domestic flow, "
+                "PER/PBV, dividend yield) use get_market_summary instead."
+            ),
+            inputSchema={"type": "object", "properties": {}},
+        ),
+        types.Tool(
             name="get_market_summary",
             description=(
-                "Layer 1 (CSE direct): today's CSE market summary including "
-                "ASPI and S&P SL20 index values, change, turnover, volume, "
-                "foreign/domestic purchases and sales."
+                "Layer 1 (CSE direct): completed-session CSE daily summary "
+                "including ASPI, S&P SL20, turnover, volume, "
+                "foreign/domestic purchases and sales, PER/PBV/dividend "
+                "yield. WARNING: this is the dailyMarketSummery report — "
+                "until CSE publishes today's end-of-day summary it "
+                "returns the PREVIOUS trading day. Always check "
+                "trade_date_sri_lanka. For live today values use "
+                "get_live_market_summary."
             ),
             inputSchema={"type": "object", "properties": {}},
         ),
@@ -303,6 +322,10 @@ async def call_tool(name: str, arguments: dict) -> list:
 
         if name == "get_market_status":
             data, error = await _run(get_market_status)
+            return fail(error) if error else ok(data)
+
+        if name == "get_live_market_summary":
+            data, error = await _run(get_live_market_summary)
             return fail(error) if error else ok(data)
 
         if name == "get_market_summary":

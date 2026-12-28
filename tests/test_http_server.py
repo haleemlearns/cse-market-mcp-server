@@ -81,7 +81,7 @@ class TestHttpApp(unittest.TestCase):
             with TestClient(app) as client:
                 r = client.get("/health")
                 self.assertEqual(r.status_code, 200)
-                self.assertEqual(r.json()["tools"], 12)
+                self.assertEqual(r.json()["tools"], 13)
 
                 r = client.get("/.well-known/oauth-authorization-server")
                 self.assertEqual(r.status_code, 200)

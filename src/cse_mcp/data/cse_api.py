@@ -18,7 +18,11 @@ fields such as marketStatus.
 """
 
 import copy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+
+# Sri Lanka has no DST (UTC+05:30) — fixed offset avoids tzdata deps
+# (Windows/Python installations don't always bundle the IANA database).
+SRI_LANKA_TZ = timezone(timedelta(hours=5, minutes=30), name="Asia/Colombo")
 
 import requests
 
@@ -138,6 +142,17 @@ def _get_stock_id(symbol: str) -> tuple:
     return stock_id, None
 
 
+def _epoch_ms_to_sri_lanka(value):
+    """Convert CSE epoch-ms timestamps to an ISO string in Asia/Colombo."""
+    if not isinstance(value, (int, float)):
+        return None
+    try:
+        dt = datetime.fromtimestamp(value / 1000.0, tz=timezone.utc)
+        return dt.astimezone(SRI_LANKA_TZ).isoformat()
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
 # ----------------------------------------------------------------------
 # Market summary / sectors / status
 # ----------------------------------------------------------------------
@@ -164,7 +179,17 @@ def get_market_summary() -> tuple:
                 continue
             results.append(
                 {
+                    "summary_type": "daily_completed_session",
+                    "freshness_note": (
+                        "This is CSE dailyMarketSummery (completed-session "
+                        "report). Until CSE publishes today's end-of-day "
+                        "summary it returns the PREVIOUS trading day — "
+                        "check trade_date_sri_lanka before quoting it as "
+                        "today. For current intraday ASPI/S&P SL20 use "
+                        "get_live_market_summary."
+                    ),
                     "trade_date": item.get("tradeDate"),
+                    "trade_date_sri_lanka": _epoch_ms_to_sri_lanka(item.get("tradeDate")),
                     "asi": item.get("asi"),
                     "sp_sl20": item.get("spp"),
                     "triasi": item.get("triasi"),
@@ -190,6 +215,97 @@ def get_market_summary() -> tuple:
         return results, None
     except Exception as e:
         return None, f"Parse error: {e} — raw: {str(data)[:300]}"
+
+
+def _parse_index_snapshot(data, index_key, index_name):
+    """Parse one live index payload.
+
+    Live shape (verified 28 Dec 2026 against cse.lk):
+      aspiData -> {"value": 20678.81, "lowValue": ..., "highValue": ...,
+                   "change": -112.14, "percentage": -0.539...,
+                   "sectorId": 1.0, "timestamp": <epoch ms>}
+      snpData  -> same shape, sectorId 40.0
+    """
+    if not isinstance(data, dict) or data.get("value") is None:
+        return {index_key: None, "error": f"Unexpected {index_key} response: {str(data)[:200]}"}
+    ts = data.get("timestamp")
+    return {
+        index_key: {
+            "name": index_name,
+            "value": data.get("value"),
+            "low": data.get("lowValue"),
+            "high": data.get("highValue"),
+            "change": data.get("change"),
+            "change_pct": data.get("percentage"),
+            "as_of_epoch_ms": ts,
+            "as_of_sri_lanka": _epoch_ms_to_sri_lanka(ts),
+        }
+    }
+
+
+def get_live_market_summary() -> tuple:
+    """Current-session market snapshot from CSE's live endpoints.
+
+    Combines aspiData + snpData + marketSummery (all verified live
+    28 Dec 2026: ASPI 20678.81 / turnover LKR 2.058B / 15,771 trades
+    matched the intraday feed, whereas dailyMarketSummery still
+    returned the previous trading day, 24 Dec).
+
+    NOTE: each endpoint carries its OWN timestamp and they can differ
+    by minutes (e.g. snpData lagging aspiData) — always quote the
+    per-index as_of_sri_lanka, not just the values. After market
+    close these endpoints keep showing the just-closed session.
+    """
+    cached = _summary_cache.get("live")
+    if cached is not None:
+        return copy.deepcopy(cached), None
+
+    result = {
+        "source": "cse_lk_live_endpoints",
+        "fetched_at_sri_lanka": datetime.now(SRI_LANKA_TZ).strftime("%Y-%m-%d %H:%M:%S"),
+        "note": (
+            "Live/current-session snapshot (aspiData + snpData + "
+            "marketSummery). Each index has its own as_of_sri_lanka "
+            "timestamp — endpoints may lag each other by minutes."
+        ),
+    }
+    errors = {}
+
+    aspi_data, error = _post("aspiData")
+    if error:
+        errors["aspi"] = error
+    else:
+        result.update(_parse_index_snapshot(aspi_data, "aspi", "ASPI (All Share Price Index)"))
+
+    snp_data, error = _post("snpData")
+    if error:
+        errors["sp_sl20"] = error
+    else:
+        parsed = _parse_index_snapshot(snp_data, "sp_sl20", "S&P SL20")
+        result.update(parsed)
+
+    mkt_data, error = _post("marketSummery")
+    if error:
+        errors["market"] = error
+    elif isinstance(mkt_data, dict):
+        ts = mkt_data.get("tradeDate")
+        result["market"] = {
+            "turnover_lkr": mkt_data.get("tradeVolume"),
+            "share_volume": mkt_data.get("shareVolume"),
+            "trades": mkt_data.get("trades"),
+            "as_of_epoch_ms": ts,
+            "as_of_sri_lanka": _epoch_ms_to_sri_lanka(ts),
+        }
+    else:
+        errors["market"] = f"Unexpected marketSummery response: {str(mkt_data)[:200]}"
+
+    if errors:
+        result["errors"] = errors
+    if not any(result.get(k) for k in ("aspi", "sp_sl20", "market")):
+        return None, f"All live CSE index endpoints failed: {errors}"
+
+    _summary_cache.set("live", copy.deepcopy(result), ttl=15)
+    return result, None
 
 
 def get_all_sectors() -> tuple:
