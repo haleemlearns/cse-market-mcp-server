@@ -100,11 +100,11 @@ source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-**Optional verify (50 tests, 1 min):**
+**Optional verify (54 tests, 1 min):**
 ```bash
 pip install pytest
 python -m pytest tests/ -q
-# Expected: 50 passed ✅
+# Expected: 54 passed ✅
 ```
 
 ---
@@ -154,7 +154,7 @@ Browser-la open pannunga:
 ```
 https://PASTE-TUNNEL-URL-HERE/health
 ```
-**Expected:** `{"status":"ok","service":"cse-market-mcp","transport":"streamable-http","tools":13}` ✅
+**Expected:** `{"status":"ok","service":"cse-market-mcp","transport":"streamable-http","tools":16}` ✅
 
 Varalana: Terminal 1 (tunnel) + Terminal 2 (server) **rendume running-a** nu paarunga.
 

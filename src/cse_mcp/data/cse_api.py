@@ -53,6 +53,8 @@ _trades_cache = TTLCache(default_ttl=30)       # shared by top gainers/losers/vo
 _chart_cache = TTLCache(default_ttl=60)        # candles don't change intraday much
 _summary_cache = TTLCache(default_ttl=30)
 _sectors_cache = TTLCache(default_ttl=30)
+_price_list_cache = TTLCache(default_ttl=15)       # todaySharePrice / tradeSummary
+_announcements_cache = TTLCache(default_ttl=300)   # announcement lists change slowly
 
 
 def clear_caches():
@@ -63,6 +65,8 @@ def clear_caches():
         _chart_cache,
         _summary_cache,
         _sectors_cache,
+        _price_list_cache,
+        _announcements_cache,
     ):
         cache.clear()
 
@@ -582,3 +586,316 @@ def get_top_volume(limit: int = 10) -> tuple:
         reverse=True,
     )
     return _dedupe(filtered)[:limit], None
+
+
+# ----------------------------------------------------------------------
+# Community-documented endpoints (GH0STH4CKER CSE API Documentation)
+# ----------------------------------------------------------------------
+# The linked documentation repo only documents these endpoints; it
+# ships no client code. Its sample responses are sparse (some rows are
+# shown as {"symbol": ..., "price": ..., ...}), so the parsers below
+# are deliberately defensive: known alias keys are normalised, any
+# other fields CSE returns are preserved under "extra", and rows are
+# accepted inside a top-level list, under the documented wrapper key,
+# or under the first list-valued key in the payload.
+# ----------------------------------------------------------------------
+def _first_present(row: dict, keys) -> tuple:
+    """Return (value, key) for the first non-None alias present."""
+    for key in keys:
+        if key in row and row[key] is not None:
+            return row[key], key
+    return None, None
+
+
+def _symbol_base(symbol) -> str:
+    return str(symbol or "").strip().upper().split(".")[0]
+
+
+def _normalize_symbols(symbols) -> list:
+    if symbols is None:
+        return []
+    if isinstance(symbols, str):
+        symbols = [p for p in symbols.replace(";", ",").split(",") if p.strip()]
+    result, seen = [], set()
+    for item in symbols or []:
+        sym = str(item).strip().upper()
+        if sym and sym not in seen:
+            seen.add(sym)
+            result.append(sym)
+    return result
+
+
+def _symbol_matches(row_symbol, requested: list) -> bool:
+    if not requested:
+        return True
+    if not row_symbol:
+        return False
+    row_upper = str(row_symbol).strip().upper()
+    row_base = _symbol_base(row_upper)
+    return any(req == row_upper or _symbol_base(req) == row_base for req in requested)
+
+
+def _extract_rows(data, preferred_keys=()):
+    """Find the row list in a CSE payload.
+
+    Returns a list of dicts, [] when the endpoint genuinely returned
+    an empty list, or None when no list could be located at all
+    (callers turn that into an "unexpected shape" error instead of
+    silently reporting zero rows).
+    """
+    rows = None
+    if isinstance(data, list):
+        rows = data
+    elif isinstance(data, dict):
+        for key in preferred_keys:
+            if isinstance(data.get(key), list):
+                rows = data[key]
+                break
+        if rows is None:
+            for value in data.values():
+                if isinstance(value, list):
+                    rows = value
+                    break
+                if isinstance(value, dict):
+                    for nested in value.values():
+                        if isinstance(nested, list):
+                            rows = nested
+                            break
+                if rows is not None:
+                    break
+    if rows is None:
+        return None
+    flattened = []
+    for item in rows:
+        if isinstance(item, dict):
+            flattened.append(item)
+        elif isinstance(item, list):
+            # CSE sometimes wraps each row dict in a single-item list.
+            flattened.extend(sub for sub in item if isinstance(sub, dict))
+    return flattened
+
+
+_PRICE_FIELD_ALIASES = {
+    "symbol": ("symbol", "Symbol", "securitySymbol"),
+    "name": ("name", "company", "companyName"),
+    "price": ("lastTradedPrice", "price", "lastPrice", "tradedPrice", "close", "ltp"),
+    "change": ("change", "priceChange"),
+    "change_pct": ("changePercentage", "changePct", "percentage", "changePercent"),
+    "volume": ("volume", "qty", "quantity", "tradedQuantity", "shareVolume", "tradeVolume"),
+    "turnover": ("turnover", "tradeValue", "valueTraded"),
+    "trades": ("trades", "tradesNo", "noOfTrades", "tradeCount"),
+    "open": ("open", "openPrice"),
+    "high": ("high", "highPrice"),
+    "low": ("low", "lowPrice"),
+    "prev_close": ("prevClose", "previousClose", "prevClosingPrice"),
+}
+
+
+def _normalize_price_row(row: dict) -> dict:
+    result = {}
+    used_keys = set()
+    for out_key, aliases in _PRICE_FIELD_ALIASES.items():
+        value, used_key = _first_present(row, aliases)
+        used_keys.update(aliases)
+        if value is None:
+            continue
+        result[out_key] = str(value).strip().upper() if out_key == "symbol" else value
+    extra = {
+        key: value
+        for key, value in row.items()
+        if key not in used_keys and value not in (None, "")
+    }
+    if extra:
+        result["extra"] = extra
+    return result
+
+
+def _get_price_list(endpoint: str, preferred_keys, cache_key: str, symbols) -> tuple:
+    requested = _normalize_symbols(symbols)
+    cached = _price_list_cache.get(cache_key)
+    if cached is None:
+        data, error = _post(endpoint)
+        if error:
+            return None, error
+        rows = _extract_rows(data, preferred_keys)
+        if rows is None:
+            return None, f"Unexpected response shape from {endpoint}: {str(data)[:300]}"
+        cached = {
+            "source": "cse_lk_direct",
+            "endpoint": endpoint,
+            "documentation": (
+                "Endpoint documented by "
+                "https://github.com/GH0STH4CKER/Colombo-Stock-Exchange-CSE-API-Documentation"
+            ),
+            "fetched_at_sri_lanka": datetime.now(SRI_LANKA_TZ).strftime("%Y-%m-%d %H:%M:%S"),
+            "total_rows": len(rows),
+            "rows": [_normalize_price_row(row) for row in rows],
+        }
+        _price_list_cache.set(cache_key, copy.deepcopy(cached))
+
+    result = copy.deepcopy(cached)
+    all_rows = result.pop("rows")
+    filtered = [r for r in all_rows if _symbol_matches(r.get("symbol"), requested)]
+    result["count"] = len(filtered)
+    if requested:
+        result["requested_symbols"] = requested
+    result["rows"] = filtered
+    return result, None
+
+
+def get_today_share_prices(symbols=None) -> tuple:
+    """All securities' today share-price rows (`todaySharePrice`).
+
+    Pass symbols (e.g. ["LOLC", "JKH.N0000"]) to filter; matching is
+    by full symbol or base symbol before the dot. Without symbols the
+    full CSE list is returned.
+    """
+    return _get_price_list("todaySharePrice", (), "todaySharePrice", symbols)
+
+
+def get_trade_summary(symbols=None) -> tuple:
+    """All securities' trade-summary rows (`tradeSummary`).
+
+    The documented wrapper key is `reqTradeSummery` (CSE spelling).
+    Pass symbols to filter by full/base symbol; without symbols the
+    full CSE list is returned.
+    """
+    return _get_price_list(
+        "tradeSummary", ("reqTradeSummery", "reqTradeSummary"), "tradeSummary", symbols
+    )
+
+
+# category -> (endpoint, documented wrapper keys)
+ANNOUNCEMENT_CATEGORIES = {
+    "financial": ("getFinancialAnnouncement", ("reqFinancialAnnouncemnets", "reqFinancialAnnouncements")),
+    "circular": ("circularAnnouncement", ("reqCircularAnnouncement",)),
+    "directive": ("directiveAnnouncement", ("reqDirectiveAnnouncement",)),
+    "approved": ("approvedAnnouncement", ("approvedAnnouncements",)),
+    "new_listings": (
+        "getNewListingsRelatedNoticesAnnouncements",
+        ("newListingRelatedAnnouncements",),
+    ),
+    "buy_in_board": ("getBuyInBoardAnnouncements", ("buyInBoardAnnouncements",)),
+    "non_compliance": (
+        "getNonComplianceAnnouncements",
+        ("nonComplianceAnnouncements",),
+    ),
+    "covid": ("getCOVIDAnnouncements", ("covidAnnouncements",)),
+}
+VALID_ANNOUNCEMENT_CATEGORIES = tuple(ANNOUNCEMENT_CATEGORIES.keys())
+
+_ANNOUNCEMENT_CATEGORY_ALIASES = {
+    "financial_announcements": "financial",
+    "circular_announcements": "circular",
+    "directive_announcements": "directive",
+    "approved_announcements": "approved",
+    "new_listing": "new_listings",
+    "new_listings_related_notices": "new_listings",
+    "buy_in_board_announcements": "buy_in_board",
+    "non_compliance_announcements": "non_compliance",
+    "noncompliance": "non_compliance",
+    "covid_announcements": "covid",
+}
+
+
+def _normalize_announcement_category(category) -> str:
+    cat = str(category or "financial").strip().lower().replace("-", "_").replace(" ", "_")
+    return _ANNOUNCEMENT_CATEGORY_ALIASES.get(cat, cat)
+
+
+_ANNOUNCEMENT_FIELD_ALIASES = {
+    "symbol": ("symbol", "Symbol", "stockSymbol", "securitySymbol"),
+    "company": ("company", "companyName", "name"),
+    "title": ("fileText", "title", "subject", "announcementTitle", "heading"),
+    "date": ("announcementDate", "date", "publishedDate", "createdDate", "fileDate", "tradeDate"),
+    "url": ("url", "link", "fileUrl", "pdfUrl", "filePath", "path"),
+    "text": ("description", "content", "body", "message", "text", "details"),
+}
+
+
+def _normalize_announcement(row: dict) -> dict:
+    result = {}
+    used_keys = set()
+    for out_key, aliases in _ANNOUNCEMENT_FIELD_ALIASES.items():
+        value, _used_key = _first_present(row, aliases)
+        used_keys.update(aliases)
+        if value is None:
+            continue
+        if out_key == "symbol":
+            value = str(value).strip().upper()
+        result[out_key] = value
+    if "date" in result:
+        converted = _epoch_ms_to_sri_lanka(result["date"])
+        result["date_sri_lanka"] = converted or result["date"]
+    extra = {
+        key: value
+        for key, value in row.items()
+        if key not in used_keys and value not in (None, "")
+    }
+    if extra:
+        result["extra"] = extra
+    return result
+
+
+def _announcement_matches(row: dict, symbol) -> bool:
+    if not symbol:
+        return True
+    requested = str(symbol).strip().upper()
+    if _symbol_matches(row.get("symbol"), [requested]):
+        return True
+    company = str(row.get("company") or "").upper()
+    return bool(requested and requested in company)
+
+
+def get_announcements(category: str = "financial", limit: int = 10, symbol: str = None) -> tuple:
+    """CSE announcement list for one documented category.
+
+    Categories: financial, circular, directive, approved, new_listings,
+    buy_in_board, non_compliance, covid. Rows keep CSE's own order
+    (assumed newest-first by the portal). `symbol` optionally filters
+    client-side by symbol base (financial rows carry a symbol field)
+    or by company-name text.
+    """
+    cat = _normalize_announcement_category(category)
+    if cat not in ANNOUNCEMENT_CATEGORIES:
+        return None, (
+            f"Invalid announcement category '{category}'. "
+            f"Valid: {', '.join(VALID_ANNOUNCEMENT_CATEGORIES)}"
+        )
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        limit = 10
+    limit = max(1, min(limit, 50))
+
+    cached = _announcements_cache.get(cat)
+    if cached is None:
+        endpoint, preferred_keys = ANNOUNCEMENT_CATEGORIES[cat]
+        data, error = _post(endpoint)
+        if error:
+            return None, error
+        rows = _extract_rows(data, preferred_keys)
+        if rows is None:
+            return None, f"Unexpected response shape from {endpoint}: {str(data)[:300]}"
+        cached = {
+            "source": "cse_lk_direct",
+            "category": cat,
+            "endpoint": endpoint,
+            "documentation": (
+                "Endpoint documented by "
+                "https://github.com/GH0STH4CKER/Colombo-Stock-Exchange-CSE-API-Documentation"
+            ),
+            "fetched_at_sri_lanka": datetime.now(SRI_LANKA_TZ).strftime("%Y-%m-%d %H:%M:%S"),
+            "total_rows": len(rows),
+            "announcements": [_normalize_announcement(row) for row in rows],
+        }
+        _announcements_cache.set(cat, copy.deepcopy(cached))
+
+    result = copy.deepcopy(cached)
+    all_rows = result.pop("announcements")
+    filtered = [r for r in all_rows if _announcement_matches(r, symbol)]
+    result["count"] = len(filtered[:limit])
+    if symbol:
+        result["symbol_filter"] = str(symbol).strip().upper()
+    result["announcements"] = filtered[:limit]
+    return result, None

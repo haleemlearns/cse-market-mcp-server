@@ -54,7 +54,7 @@ locally from CSE candles.
   + `candle_count` in local mode). Shapes are backwards compatible.
 
 ### MCP server · `src/cse_mcp/server.py`
-- 13 tools (11 original + `get_market_status` + `get_live_market_summary`).
+- 16 tools (11 original + `get_market_status` + `get_live_market_summary` + 3 community-endpoint tools: today prices, trade summary, announcements).
 - Blocking HTTP is run via `asyncio.to_thread` (event loop never freezes).
 - Errors raise `ToolError` → the mcp 1.12 dispatcher emits proper
   `isError=True` results (verified by smoke test; returning
@@ -65,7 +65,7 @@ locally from CSE candles.
 
 ```
 src/cse_mcp/
-├── server.py            MCP stdio server, 13 tools, async-safe dispatch
+├── server.py            MCP stdio server, 16 tools, async-safe dispatch
 └── data/
     ├── cse_api.py       Layer 1 (CSE direct) + candle parser + caches
     ├── tv_scanner.py    Layer 2 (TradingView Scanner direct)

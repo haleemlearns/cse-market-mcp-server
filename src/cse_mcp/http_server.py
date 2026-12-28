@@ -302,7 +302,7 @@ async def _health(_request: Request):
             "status": "ok",
             "service": "cse-market-mcp",
             "transport": "streamable-http",
-            "tools": 13,
+            "tools": 16,
         }
     )
 

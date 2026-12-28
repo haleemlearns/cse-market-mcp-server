@@ -92,12 +92,12 @@ export TV_MIN_GAP_SEC=1.0
 python -m pytest tests/ -q
 ```
 
-The test suite (50 tests) mocks cse.lk / TradingView HTTP, so it runs
+The test suite (54 tests) mocks cse.lk / TradingView HTTP, so it runs
 fully offline. It covers: the local indicator math (RSI/EMA/MACD/BB on
 known series), the CSE candle parser (including the compact
 `{"h","l","o","p","q","t"}` shape from the community docs), the
 scanner payload/response mapping, the Layer 2 → Layer 3 fallback logic,
-and the MCP tool layer (error handling, limits, 13 tools).
+and the MCP tool layer (error handling, limits, 16 tools).
 
 ### 3. Optional live smoke check
 
@@ -147,7 +147,7 @@ respective MCP config files (check their docs for the exact path).
 
 ---
 
-## Tools Available (13)
+## Tools Available (16)
 
 | Tool                      | Layer | Description                                          |
 |---------------------------|-------|------------------------------------------------------|
@@ -160,6 +160,9 @@ respective MCP config files (check their docs for the exact path).
 | get_top_gainers           | 1 CSE | Today's biggest price gainers                        |
 | get_top_losers            | 1 CSE | Today's biggest price losers                         |
 | get_top_volume            | 1 CSE | Today's most actively traded stocks                  |
+| get_today_share_prices    | 1 CSE | Today's share price for all securities (optional symbol filter) |
+| get_trade_summary         | 1 CSE | All-securities trade summary rows (optional symbol filter) |
+| get_announcements         | 1 CSE | CSE announcements by category: financial, circular, directive, approved, new listings, buy-in-board, non-compliance, covid |
 | get_technical_indicators  | 2→3   | Full RSI, MACD, BB, EMA, SMA for one stock (+`source` param) |
 | get_bulk_indicators       | 2→3   | Summary indicators for multiple stocks at once (+`source`) |
 | screen_by_recommendation  | 2→3   | Filter stocks by BUY / SELL / NEUTRAL signal (+`source`) |

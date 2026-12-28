@@ -35,15 +35,19 @@ from mcp.server import Server
 from mcp.server.stdio import stdio_server
 
 from cse_mcp.data.cse_api import (
+    VALID_ANNOUNCEMENT_CATEGORIES,
     get_all_sectors,
+    get_announcements,
     get_chart_data,
     get_company_info,
     get_live_market_summary,
     get_market_status,
     get_market_summary,
+    get_today_share_prices,
     get_top_gainers,
     get_top_losers,
     get_top_volume,
+    get_trade_summary,
 )
 from cse_mcp.data.tv_api import (
     VALID_SOURCES,
@@ -86,6 +90,17 @@ def _source_arg(arguments):
     return source if source in VALID_SOURCES else "auto"
 
 
+def _symbols_arg(arguments):
+    raw = arguments.get("symbols")
+    if raw is None and arguments.get("symbol"):
+        raw = arguments.get("symbol")
+    if isinstance(raw, str):
+        raw = [p for p in raw.replace(";", ",").split(",") if p.strip()]
+    if isinstance(raw, (list, tuple)):
+        return [str(s).strip().upper() for s in raw if str(s).strip()]
+    return []
+
+
 _SOURCE_SCHEMA = {
     "type": "string",
     "description": (
@@ -108,6 +123,15 @@ _INTERVAL_SCHEMA = {
 _SYMBOL_SCHEMA = {
     "type": "string",
     "description": "CSE stock symbol e.g. LOLC.N0000, JKH.N0000, COMB.N0000",
+}
+
+_SYMBOLS_OPTIONAL_SCHEMA = {
+    "type": "array",
+    "items": {"type": "string"},
+    "description": (
+        "Optional CSE symbols to filter by, e.g. ['LOLC.N0000', 'JKH'] "
+        "(full symbol or base before the dot). Omit to return all rows."
+    ),
 }
 
 
@@ -217,6 +241,62 @@ async def list_tools() -> list[types.Tool]:
                 "type": "object",
                 "properties": {
                     "limit": {"type": "integer", "description": "Number to return (default 10, max 50)", "default": 10}
+                },
+            },
+        ),
+        types.Tool(
+            name="get_today_share_prices",
+            description=(
+                "Layer 1 (CSE direct): today's share-price row for every "
+                "CSE security from the community-documented "
+                "todaySharePrice endpoint (last traded price, change, "
+                "% change, volume/turnover when CSE provides them). "
+                "Pass symbols to filter to a watchlist; omit symbols "
+                "only when the full market list is really needed."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {"symbols": _SYMBOLS_OPTIONAL_SCHEMA},
+            },
+        ),
+        types.Tool(
+            name="get_trade_summary",
+            description=(
+                "Layer 1 (CSE direct): all-securities trade summary from "
+                "the community-documented tradeSummary endpoint "
+                "(reqTradeSummery rows). Pass symbols to filter; "
+                "omit symbols only for the full market list."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {"symbols": _SYMBOLS_OPTIONAL_SCHEMA},
+            },
+        ),
+        types.Tool(
+            name="get_announcements",
+            description=(
+                "Layer 1 (CSE direct): CSE announcements by category "
+                "(financial reports, circulars, directives, approved, "
+                "new listings, buy-in-board, non-compliance, covid) "
+                "from the community-documented announcement endpoints. "
+                "Returns title/company/date/link fields exactly as CSE "
+                "provides them — read the announcement itself before "
+                "treating it as investment news."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "category": {
+                        "type": "string",
+                        "description": "Announcement category",
+                        "enum": list(VALID_ANNOUNCEMENT_CATEGORIES),
+                        "default": "financial",
+                    },
+                    "limit": {"type": "integer", "description": "Max announcements to return (default 10, max 50)", "default": 10},
+                    "symbol": {
+                        "type": "string",
+                        "description": "Optional symbol/company filter, e.g. LOLC.N0000 or LOLC",
+                    },
                 },
             },
         ),
@@ -354,6 +434,23 @@ async def call_tool(name: str, arguments: dict) -> list:
 
         if name == "get_top_volume":
             data, error = await _run(get_top_volume, _clamp_limit(arguments))
+            return fail(error) if error else ok(data)
+
+        if name == "get_today_share_prices":
+            data, error = await _run(get_today_share_prices, _symbols_arg(arguments))
+            return fail(error) if error else ok(data)
+
+        if name == "get_trade_summary":
+            data, error = await _run(get_trade_summary, _symbols_arg(arguments))
+            return fail(error) if error else ok(data)
+
+        if name == "get_announcements":
+            data, error = await _run(
+                get_announcements,
+                arguments.get("category", "financial"),
+                _clamp_limit(arguments),
+                arguments.get("symbol") or None,
+            )
             return fail(error) if error else ok(data)
 
         if name == "get_technical_indicators":

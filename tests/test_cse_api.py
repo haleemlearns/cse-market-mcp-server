@@ -155,5 +155,91 @@ class TestLiveMarketSummary(unittest.TestCase):
         self.assertTrue(row["trade_date_sri_lanka"].startswith("2026-12-24"))
 
 
+class TestCommunityDocumentedEndpoints(unittest.TestCase):
+    """Fixtures follow GH0STH4CKER docs samples (index.html).
+
+    Those samples are sparse ({"symbol": ..., "price": ..., ...}), so
+    parsers must normalise known aliases AND preserve unknown fields
+    instead of dropping live CSE data.
+    """
+
+    def setUp(self):
+        cse_api.clear_caches()
+
+    def test_today_share_prices_filter_cache_and_extra_fields(self):
+        payload = [
+            {"symbol": "ABAN.N0000", "lastTradedPrice": 579.75, "change": 29.0,
+             "changePercentage": 5.21, "brandNewFieldFromCse": "keep-me"},
+            {"symbol": "LOLC.N0000", "lastTradedPrice": 546.5, "change": -2.5,
+             "changePercentage": -0.455},
+        ]
+        with patch.object(cse_api, "_post", return_value=(payload, None)) as post:
+            all_data, error = cse_api.get_today_share_prices()
+            filtered, err2 = cse_api.get_today_share_prices(["lolc"])
+        self.assertIsNone(error)
+        self.assertIsNone(err2)
+        post.assert_called_once_with("todaySharePrice")  # second call cached
+        self.assertEqual(all_data["endpoint"], "todaySharePrice")
+        self.assertEqual(all_data["count"], 2)
+        self.assertEqual(all_data["rows"][0]["price"], 579.75)
+        self.assertEqual(all_data["rows"][0]["extra"]["brandNewFieldFromCse"], "keep-me")
+        # base-symbol filter: "lolc" matches LOLC.N0000
+        self.assertEqual(filtered["count"], 1)
+        self.assertEqual(filtered["rows"][0]["symbol"], "LOLC.N0000")
+        self.assertEqual(filtered["requested_symbols"], ["LOLC"])
+
+    def test_trade_summary_reqTradeSummery_wrapper(self):
+        payload = {"reqTradeSummery": [
+            {"symbol": "ABAN.N0000", "price": 579.75, "qty": 123,
+             "turnover": 71309.25, "someLiveField": 7},
+        ]}
+        with patch.object(cse_api, "_post", return_value=(payload, None)) as post:
+            data, error = cse_api.get_trade_summary(["ABAN.N0000"])
+        self.assertIsNone(error)
+        post.assert_called_once_with("tradeSummary")
+        row = data["rows"][0]
+        self.assertEqual(row["price"], 579.75)
+        self.assertEqual(row["volume"], 123)
+        self.assertEqual(row["turnover"], 71309.25)
+        self.assertEqual(row["extra"]["someLiveField"], 7)
+
+    def test_financial_announcements_typo_key_and_symbol_filter(self):
+        # CSE/docs spelling is "reqFinancialAnnouncemnets" (sic).
+        payload = {"reqFinancialAnnouncemnets": [
+            {"symbol": "LDEV", "company": "LANKEM DEVELOPMENTS PLC",
+             "fileText": "Annual Report 2024/2025",
+             "announcementDate": 1797378600000,
+             "filePath": "uploads/example.pdf", "newCseField": "preserved"},
+            {"symbol": "LOLC", "company": "L O L C HOLDINGS PLC",
+             "fileText": "Interim Financial Statements", "date": "2026-12-20"},
+        ]}
+        with patch.object(cse_api, "_post", return_value=(payload, None)) as post:
+            data, error = cse_api.get_announcements("financial", 10, "LDEV.N0000")
+        self.assertIsNone(error)
+        post.assert_called_once_with("getFinancialAnnouncement")
+        self.assertEqual(data["category"], "financial")
+        self.assertEqual(data["count"], 1)
+        ann = data["announcements"][0]
+        self.assertEqual(ann["title"], "Annual Report 2024/2025")
+        self.assertEqual(ann["company"], "LANKEM DEVELOPMENTS PLC")
+        self.assertEqual(ann["url"], "uploads/example.pdf")
+        self.assertEqual(ann["extra"]["newCseField"], "preserved")
+        self.assertTrue(str(ann["date_sri_lanka"]).startswith("2026-12"))
+
+    def test_approved_announcements_generic_wrapper_and_invalid_category(self):
+        payload = {"approvedAnnouncements": [
+            {"company": "LANKEM DEVELOPMENTS PLC", "fileText": "Approved announcement"},
+        ]}
+        with patch.object(cse_api, "_post", return_value=(payload, None)) as post:
+            data, error = cse_api.get_announcements("approved", limit=5)
+        self.assertIsNone(error)
+        post.assert_called_once_with("approvedAnnouncement")
+        self.assertEqual(data["announcements"][0]["company"], "LANKEM DEVELOPMENTS PLC")
+
+        _data, error = cse_api.get_announcements("not_a_category")
+        self.assertIn("Invalid announcement category", error)
+        self.assertIn("financial", error)
+
+
 if __name__ == "__main__":
     unittest.main()

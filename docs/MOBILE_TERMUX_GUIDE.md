@@ -93,7 +93,7 @@ Verify pannunga:
 ```bash
 which python    # /root/cse-market-mcp-server/venv/bin/python nu varanum
 python -m pytest tests/ -q
-# Expected: 50 passed ✅
+# Expected: 54 passed ✅
 ```
 
 ---

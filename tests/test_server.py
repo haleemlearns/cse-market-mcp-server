@@ -7,11 +7,14 @@ from cse_mcp import server
 
 
 class TestServerTools(unittest.TestCase):
-    def test_lists_thirteen_tools_including_market_status(self):
+    def test_lists_sixteen_tools_including_market_status(self):
         tools = asyncio.run(server.list_tools())
         names = [t.name for t in tools]
-        self.assertEqual(len(names), 13)
+        self.assertEqual(len(names), 16)
         self.assertIn("get_market_status", names)
+        self.assertIn("get_today_share_prices", names)
+        self.assertIn("get_trade_summary", names)
+        self.assertIn("get_announcements", names)
         tech = [t for t in tools if t.name == "get_technical_indicators"][0]
         self.assertIn("source", tech.inputSchema["properties"])
 
